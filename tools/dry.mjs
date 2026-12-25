@@ -1,0 +1,6 @@
+// no lens and no actor may drown in the wave by accident: water of the wave over the feet of everybody and under the lens, every frame of the film
+import { SHOTS } from '../src/timeline.js'; import * as SH from '../src/shots.js'; import { height } from '../src/wave.js'; globalThis.createImageBitmap = async () => ({ width: 1, height: 1 }); globalThis.fetch = async () => ({ blob: async () => null, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(8) }); const A = await import('../src/act.js');
+for (const s of SHOTS) { const m = {}; for (let u = 1e-3; u < s.b - s.a; u += 1 / 24) { const k = SH.key[s.id](u, s.a + u); if (!k.wave || k.wave.H < .5) continue; const put = (n, h) => { if (!m[n] || h > m[n][0]) m[n] = [+h.toFixed(2), +u.toFixed(2)]; };
+  if (SH.view[s.id]) { const c = SH.view[s.id](u, s.a + u).pos; put('lens', height(c[0], c[2], k.wave) - c[1]); }
+  for (const w of ['hero', 'friend', 'robot']) { let f; try { f = A.who(s.id, w); } catch { } if (!f) continue; const p = f(u).pos; put(w, height(p[0], p[2], k.wave) - Math.max(0, p[1])); } put('ship', height(0, 0, k.wave)); }
+  const bad = Object.entries(m).filter(([n, v]) => v[0] > (n === 'lens' ? -.25 : .15)); console.log(s.id.padEnd(8), bad.length ? 'WET ' + JSON.stringify(Object.fromEntries(bad)) : 'dry', JSON.stringify(m)); }

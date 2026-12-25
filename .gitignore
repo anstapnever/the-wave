@@ -1,0 +1,12 @@
+cache/
+frames/
+out/
+tmp/
+audio/cache/
+audio/*.wav
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+audio/stems/

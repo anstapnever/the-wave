@@ -1,0 +1,75 @@
+// The wool. Shells drawn in one instanced call: every layer cuts the strands at its own height. The layer heights move a little with every exposure of the frame,
+// so 26 layers x 48 exposures look like a solid volume of fibres without steps.
+import * as THREE from 'three'; import { GLSL } from '../lib/mat.js'; import { DEF, shellGeo } from './skin.js'; import { bodyGeo, limbGeo, browProf, BROW, LEN } from './shape.js'; import { rng } from '../lib/util.js';
+export const FURG = `
+// nearest strand around q: x = distance, id = its random number
+float strandAt(vec3 q, float cell, out vec3 id){ vec3 g = mat3(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64)*q/cell, b = floor(g - .5); float d = 9.; id = vec3(0.); for (int i = 0; i < 8; i++){ vec3 o = b + vec3(float(i&1), float((i>>1)&1), float((i>>2)&1)), r = h33(o + 17.); vec3 e = o + .5 + (r-.5)*.85 - g; float l = dot(e, e); if (l < d){ d = l; id = r; } } return sqrt(d); }
+vec3 swirl(vec3 q){ vec3 a = NR*q*15., b = NR*q.zxy*37. + 9.; return (vec3(ns(a), ns(a.yzx + 31.7), ns(a.zxy + 57.3)) - .5)*2.1 + .8*(vec3(ns(b), ns(b.yzx + 13.1), ns(b.zxy + 71.9)) - .5); }
+vec3 woolBend(vec3 q, vec3 sw, float h){ return q + (sw*.72 + .50*sin(q.zxy*151. + sw*3.) + vec3(0., .25, 0.)*h)*h*${LEN.toFixed(4)}; }
+// matted wool: fibres lying on each other, then loose ones that stand up. false = air
+bool wool(vec3 ql, vec3 sw, float h, float cut, float cell, float fib, out vec3 id, out float mat1){ vec3 dv = normalize(sw + vec3(1e-3)), d2 = normalize(cross(dv, vec3(.3, .5, .8)) + dv*.6)*.0023; dv *= .0026; float f1 = 0., f2 = 0.; for (int i = 0; i < 4; i++){ float k = float(i) - 1.5; f1 += ns((ql + dv*k)*fib*2.1); f2 += ns(NR*(ql + d2*k)*fib*2.6 + 5.); } f1 = smoothstep(.34, .70, f1*.25); f2 = smoothstep(.36, .70, f2*.25); mat1 = max(f1, f2*.92); mat1 *= mat1*.95; float hm = (.10 + .34*mat1)*(.75 + .5*ns(ql*9.))*cut;
+  if (h <= .001 || h <= hm){ id = vec3(clamp((ns(ql*fib*.33 + 7.) - .5)*1.7 + .5, 0., 1.), f1, f2); return true; } float d = strandAt(ql, cell, id), ln = (.30 + .70*id.z*id.z)*(.72 + .5*ns(ql*7.))*cut; return h <= ln && d <= .50*(1. - pow(min(h/max(ln, .02), 1.), 1.5)); }
+// natural blend of dyed wool: rust, terracotta, a few pale fibres
+vec3 woolCol(vec3 q, vec3 id, vec3 base){ float a = id.x, m = ns(q*5.3), m2 = ns(q*19.); vec3 c = base; c *= .86 + .30*m*.7 + .18*(m2-.5); c = mix(c, c*vec3(.70,.50,.42), smoothstep(.72, .95, a)*.55); c = mix(c, c*vec3(1.22,1.42,1.45) + .012, smoothstep(.20, .02, a)*.65); return c*(.88 + .24*id.y); }
+`;
+export const COL = [.800, .280, .180]; // linear albedo of the wool; tuned so that the finished, lit frame reads as #D97757
+const VERT = `
+attribute vec4 aW; attribute vec3 aWn; attribute float aLen; varying vec3 vRp, vRn, vWp; varying float vH, vPart; uniform float uN;
+void hidePos(out vec3 P, out vec3 N){ int k = int(aW.w + .5); if (k == 0) bodyP(position, normal, P, N); else limbP(k-1, aW.xyz, aWn, P, N); }`;
+// everything that keeps the wool short: eyes, mouth, belt, scarf, seam
+export const MASK = `
+uniform vec4 uEye[2]; uniform vec4 uM0, uM1; uniform float uEyeCut;
+float mouthD(vec2 p){ vec2 m = p - uM0.xy; float x = m.x/uM0.z, ax = abs(x), q = min(ax, 1.); float cy = uM1.x*(q*q - .5) + uM1.y*clamp(x, -1., 1.) , y = m.y - cy, s = sqrt(max(0., 1.-x*x)); float th = uM0.w; if (ax > 1.) return length(vec2((ax-1.)*uM0.z, y)) - th*.75; float sl = (2.*uM1.x*x + uM1.y)/uM0.z; float H = (y > 0. ? uM1.z : uM1.w)*s; return (abs(y) - H - th*(.75+.25*s))/sqrt(1.+sl*sl); }
+float seamD(vec3 q){ return q.x > .3 ? abs(q.z + .10 + .012*sin(q.y*9.)) : 1.; }`;
+export function createFur({ U, layers, seg, cell, strays, base = COL }) {
+  // ---- one geometry: body + 2 arms + 4 legs + 2 brows
+  const b = bodyGeo(...seg.body), bp = b.attributes.position, bn = b.attributes.normal; const pos = Array.from(bp.array), nor = Array.from(bn.array), W = [], WN = [], LN = [], idx = []; for (let i = 0, q = b.index.array; i < q.length; i += 3) if (Math.max(bp.getY(q[i]), bp.getY(q[i + 1]), bp.getY(q[i + 2])) > .25) idx.push(q[i], q[i + 1], q[i + 2]); // only what looks out of the collar is woolly
+  for (let i = 0; i < bp.count; i++) { W.push(0, 0, 0, 0); WN.push(0, 0, 1); const y = bp.getY(i); LN.push(1.0 - .25 * Math.max(0, -bn.getY(i))); }
+  const addLimb = (L, part, off, scale, lenAt) => { const o = pos.length / 3; for (let i = 0; i < L.P.length / 3; i++) { const x = L.P[i * 3], y = L.P[i * 3 + 1], z = L.P[i * 3 + 2]; pos.push(off[0] + x, off[1] + y * scale, off[2] + z); nor.push(L.N[i * 3], L.N[i * 3 + 1], L.N[i * 3 + 2]); W.push(x, y * scale, z, part); WN.push(L.N[i * 3], L.N[i * 3 + 1], L.N[i * 3 + 2]); LN.push(lenAt(y, L.N[i * 3 + 1])); } for (const q of L.I) idx.push(q + o); };
+  const brow = limbGeo(browProf(seg.brow[0]), BROW, seg.brow[1], 1.25, .75);
+  for (let i = 0; i < 2; i++) addLimb(brow, 7 + i, [17 + i * 2, 0, 0], BROW, () => .30);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('aW', new THREE.Float32BufferAttribute(W, 4)); g.setAttribute('aWn', new THREE.Float32BufferAttribute(WN, 3)); g.setAttribute('aLen', new THREE.Float32BufferAttribute(LN, 1)); g.setIndex(idx);
+  // ---- material
+  const FU = { ...U, uWet: U.uFurWet, uN: { value: layers }, uCell: { value: cell }, uFib: { value: 1.05 / cell }, uBase: { value: new THREE.Color(...base) }, uEye: { value: [new THREE.Vector4(1, 1, .1, .1), new THREE.Vector4(1, 1, .1, .1)] }, uEyeCut: { value: .3 }, uM0: { value: new THREE.Vector4(0, .43, .06, .010) }, uM1: { value: new THREE.Vector4(.02, 0, 0, 0) }, uBlush: { value: .4 }, uFlush: { value: 0 } };
+  const hideMat = (stray) => { const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: .82, metalness: 0, sheen: .55, sheenRoughness: .5, sheenColor: new THREE.Color(.95, .42, .26), specularIntensity: .35, side: stray ? THREE.DoubleSide : THREE.FrontSide });
+    m.onBeforeCompile = (s) => { Object.assign(s.uniforms, FU);
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${DEF}\n${VERT}\n${stray ? 'attribute vec4 aS; attribute vec2 aT;' : ''}`)
+        .replace('#include <beginnormal_vertex>', stray ? `vec3 dP, dN; hidePos(dP, dN); vRp = position; vRn = normal; vPart = aW.w; float ln = aLen*${LEN.toFixed(4)}*(.80 + .75*aS.x*aS.x*aS.x), hh = aT.y; vH = .55 + .45*hh; vWp = aS.xyz;
+          { vec3 t = normalize(cross(dN, vec3(aS.y-.5, aS.z-.5, .31))), q = cross(dN, t); vec3 dir = normalize(dN + t*(aS.y-.5)*1.3 + q*(aS.z-.5)*1.3 - vec3(0., .25, 0.)); vec3 A = dP + dir*ln*hh + (t*sin(hh*(2.+3.*aS.w) + aS.w*6.) - t*sin(aS.w*6.) + q*(aS.z-.5)*hh*hh)*ln*.35 + uWind*hh*hh*ln*.8; vec3 vd = normalize((inverse(modelViewMatrix)*vec4(0., 0., 0., 1.)).xyz - A); vec3 sd = normalize(cross(dir, vd)); dP = A + sd*aT.x*(1.-.6*hh); dN = normalize(mix(dN, vd, .35)); } vec3 objectNormal = dN;`
+          : `vec3 dP, dN; hidePos(dP, dN); float kk = uN - 1. - float(gl_InstanceID); vH = max(0., (kk - uJit*step(.5, kk))/(uN - 1.)); vRp = position; vRn = normal; vWp = aW.xyz; vPart = aW.w; vec3 objectNormal = dN; dP += (dN + uWind*vH*.55 - vec3(0., .20, 0.)*vH*vH)*vH*aLen*${LEN.toFixed(4)};`)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed = dP;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRp, vRn, vWp; varying float vH, vPart; uniform float uFib, uCell, uWet, uScl, uBlush, uFlush; uniform vec3 uBase; ${MASK}\n${GLSL}\n${FURG}\nfloat fRgh, fAO; vec3 fNp; float fTr;`)
+        .replace('#include <color_fragment>', `
+        { vec3 q = vRp; float h = vH; int part = int(vPart + .5); bool brow = part > 6; vec3 bc = brow ? vec3(.040, .020, .014) : uBase; float cut = 1., dark = 1.; vec3 id;
+          if (part == 0){ if (vRn.z > .25){ for (int i = 0; i < 2; i++){ float r = length((q.xy - uEye[i].xy)/uEye[i].zw); cut *= mix(uEyeCut, 1., smoothstep(1.04, 1.45, r)); dark *= mix(1., .55 + .45*smoothstep(.96, 1.22, r), 1. - uEyeCut); if (r < .82 && h > .02) discard; }
+              float md = mouthD(q.xy); if (md < 0.) discard; cut *= mix(.22, 1., smoothstep(0., .040, md)); dark *= mix(.42, 1., smoothstep(0., .020, md)); }
+            float sb = smoothstep(.315, .40, q.y); cut *= mix(.40, 1., sb); dark *= mix(.62, 1., sb);
+            float sm = seamD(q); cut *= mix(.6, 1., smoothstep(.004, .030, sm)); dark *= mix(.72, 1., smoothstep(.0, .022, sm)); }
+          if (h > cut*1.02) discard; float mat1 = 0.;
+          ${stray ? `id = vec3(fract(vWp.x*7.31 + vWp.y*3.7), vWp.y, vWp.z); if (part == 0 && cut < .8) discard;` : `
+          vec3 sw = swirl(q); vec3 ql = woolBend(q, sw, h);
+          if (uWet > .01){ vec3 cg = q*15.; vec3 ci = floor(cg - .5); float bd = 9.; vec3 bc2 = q; for (int i = 0; i < 8; i++){ vec3 o = ci + vec3(float(i&1), float((i>>1)&1), float((i>>2)&1)); vec3 c2 = o + .5 + (h33(o + 3.)-.5)*.8; float l = dot(c2-cg, c2-cg); if (l < bd){ bd = l; bc2 = c2/15.; } } ql += (q - bc2)*h*1.5*uWet; dark *= mix(1., 1.1 - .55*smoothstep(.1, .75, sqrt(bd)), uWet*.8); cut *= 1. - .30*uWet; }
+          // matted wool: fibres lying on each other, then loose ones that stand up
+          if (!wool(ql, sw, h, cut, brow ? uCell*.8 : uCell, uFib, id, mat1)) discard;`}
+          vec3 c = woolCol(q, id, bc); if (brow) c = bc*(.6 + .9*id.y);
+          if (part == 0){ // blush on both cheeks, a warm nose bridge, a dusty bottom
+            vec2 ck = vec2(abs(q.x) - .385, q.y - .455); float bl = exp(-dot(ck*vec2(.9, 1.25), ck*vec2(.9, 1.25))/.0105)*step(0., vRn.z); c = mix(c, vec3(.92, .17, .135)*(.85 + .3*id.y), bl*uBlush*.75); c = mix(c, vec3(.78, .12, .07), uFlush*.45); }
+          if (part > 2 && part < 7) c = mix(c, vec3(.30, .20, .13), smoothstep(.72, 1.05, vWp.y + .12*(ns(q*30.)-.5))*.42);
+          float occ = mix(.56, 1.06, smoothstep(0., .75, h/max(cut*.8, .12))) * ${stray ? '1.' : 'mix(.76, 1.08, smoothstep(.02, .75, mat1 + h*1.4))'}; ${stray ? 'occ = 1.08; ' : ''} occ = mix(occ, 1., step(.5, float(brow))*.5); c *= occ*dark; c *= mix(1., .42, uWet*(.75+.25*ns(q*9.))); fAO = mix(.55, 1., h)*dark;
+          diffuseColor.rgb = max(c, 0.); fRgh = mix(.86, .34, uWet*.85); fNp = (id - .5)*vec3(1., 1., .6)*(.95 - .25*float(brow)); fTr = h*(1. - .6*uWet); }`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = fRgh;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n normal = normalize(normal + fNp*.85);')
+        .replace('#include <lights_physical_pars_fragment>', THREE.ShaderChunk.lights_physical_pars_fragment.replace('vec3 irradiance = dotNL * directLight.color;', 'float wr = .22 + .20*fTr, dw = saturate((dot(geometryNormal, directLight.direction) + wr)/(1. + wr)); vec3 irradiance = dw * directLight.color; reflectedLight.directDiffuse += directLight.color*material.diffuseColor*vec3(1.,.75,.6)*pow(saturate(dot(-geometryViewDir, directLight.direction)*.75+.25), 4.)*fTr*.42;').replace('reflectedLight.directSpecular += irradiance *', 'reflectedLight.directSpecular += dotNL * directLight.color *').replace('sheenSpecularDirect += irradiance *', 'sheenSpecularDirect += dotNL * directLight.color *'))
+        .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n reflectedLight.indirectDiffuse *= fAO; reflectedLight.indirectSpecular *= fAO*.6;'); };
+    m.customProgramCacheKey = () => 'crewfur1' + (stray ? 's' : ''); return m; };
+  const mesh = new THREE.Mesh(shellGeo(g, layers), hideMat(false)); mesh.frustumCulled = false; mesh.receiveShadow = true;
+  // ---- what throws the shadow: the skin a little inflated, once
+  const cg = shellGeo(g, 1), cm = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, shadowSide: THREE.DoubleSide }); const caster = new THREE.Mesh(cg, cm); caster.frustumCulled = false; caster.castShadow = true; const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  dm.onBeforeCompile = (s) => { Object.assign(s.uniforms, FU); s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${DEF}\n${VERT}`).replace('#include <begin_vertex>', `vec3 dP, dN; hidePos(dP, dN); vH = 0.; vRp = position; vRn = normal; vWp = aW.xyz; vPart = aW.w; vec3 transformed = dP - dN*.004;`); s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRp, vRn, vWp; varying float vH, vPart; ${MASK}`).replace('#include <map_fragment>', '#include <map_fragment>\n if (vPart < .5 && vRn.z > .25 && mouthD(vRp.xy) < 0.) discard;'); }; dm.customProgramCacheKey = () => 'crewfurD'; caster.customDepthMaterial = dm;
+  const group = new THREE.Group(); group.add(mesh, caster);
+  // ---- long loose fibres on the outline, some of them pale, blue or cream lint
+  let sm = null; if (strays) { const r = rng(77), P = [], N = [], AW = [], AWN = [], AL = [], S = [], T = [], I = []; const nS = 5, tri = idx.length / 3; const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(); const area = new Float32Array(tri); let sum = 0; for (let i = 0; i < tri; i++) { const [a, bb, c] = [idx[i * 3], idx[i * 3 + 1], idx[i * 3 + 2]]; if (W[a * 4 + 3] > 6.5) { area[i] = sum; continue; } const f = W[a * 4 + 3] > .5 ? 1 : 1; A.fromArray(pos, a * 3); B.fromArray(pos, bb * 3).sub(A); C.fromArray(pos, c * 3).sub(A); sum += B.cross(C).length() * f; area[i] = sum; }
+    for (let k = 0; k < strays; k++) { const u = r() * sum; let lo = 0, hi = tri - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (area[m] < u) lo = m + 1; else hi = m; } let x = r(), y = r(); if (x + y > 1) { x = 1 - x; y = 1 - y; } const z = 1 - x - y; const v = [idx[lo * 3], idx[lo * 3 + 1], idx[lo * 3 + 2]], w = [x, y, z]; const mixA = (arr, n, o) => o.map((_, j) => w[0] * arr[v[0] * n + j] + w[1] * arr[v[1] * n + j] + w[2] * arr[v[2] * n + j]);
+      const p = mixA(pos, 3, [0, 0, 0]), nn = mixA(nor, 3, [0, 0, 0]), aw = mixA(W, 4, [0, 0, 0, 0]), awn = mixA(WN, 3, [0, 0, 0]), al = mixA(LN, 1, [0]); const s = [r(), r(), r(), r()], wd = .0009 + .0006 * r(), o = P.length / 3; for (let i = 0; i <= nS; i++) for (const q of [-1, 1]) { P.push(...p); N.push(...nn); AW.push(aw[0], aw[1], aw[2], W[v[0] * 4 + 3]); AWN.push(...awn); AL.push(al[0]); S.push(...s); T.push(q * wd, i / nS); } for (let i = 0; i < nS; i++) I.push(o + i * 2, o + i * 2 + 1, o + i * 2 + 2, o + i * 2 + 1, o + i * 2 + 3, o + i * 2 + 2); }
+    const sg = new THREE.BufferGeometry(); for (const [k, a, n] of [['position', P, 3], ['normal', N, 3], ['aW', AW, 4], ['aWn', AWN, 3], ['aLen', AL, 1], ['aS', S, 4], ['aT', T, 2]]) sg.setAttribute(k, new THREE.Float32BufferAttribute(a, n)); sg.setIndex(I); sm = new THREE.Mesh(sg, hideMat(true)); sm.frustumCulled = false; sm.receiveShadow = true; group.add(sm); }
+  return { group, FU, tris: idx.length / 3 * layers + strays * 10, fur: mesh, strays: sm };
+}
